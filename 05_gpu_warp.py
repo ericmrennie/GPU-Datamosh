@@ -9,7 +9,8 @@ WINDOW_SIZE = 5
 BORDER = WINDOW_SIZE // 2 + 2
 KEEP_PERCENT = 30
 MAX_SPEED = 3.0  # pixels per frame that count as "full brightness"
-STRENGTH = 5.0 # multiplier on the flow - controls how hard each frames motion drags the buffer
+STRENGTH = 1.0 # multiplier on the flow - controls how hard each frames motion drags the buffer
+MAX_DRAG = 4.0
 
 def prepare_frame(frame):
     frame = cv2.flip(frame, 1) # mirror here, so it can't be forgotten in one place
@@ -24,6 +25,102 @@ def prepare_frame(frame):
     prev = cv2.GaussianBlur(gray, (3,3), 0)
     # prev feeds the flow and small feeds the buffer
     return (prev, small)
+
+def compute_flow(prev, curr):
+    # compute three derivative images
+    Iy, Ix = np.gradient(curr)
+    It = curr - prev
+
+    # versions for display only
+    # Ix_vis = make_displayable(Ix)
+    # Iy_vis = make_displayable(Iy)
+    # It_vis = make_displayable(It)
+
+    # combined = np.hstack((Ix_vis, Iy_vis, It_vis))
+    # cv2.imshow("Ix | Iy | It", combined)
+
+    # build the five product images
+    Ix_Ix = Ix*Ix
+    Iy_Iy = Iy*Iy
+    Ix_Iy = Ix*Iy
+    Ix_It = Ix*It
+    Iy_It = Iy*It
+
+    # sum each product over a window
+    sum_Ix_Ix = cv2.boxFilter(Ix_Ix, ddepth=-1, ksize=(WINDOW_SIZE,WINDOW_SIZE), normalize=True)
+    sum_Iy_Iy = cv2.boxFilter(Iy_Iy, ddepth=-1, ksize=(WINDOW_SIZE,WINDOW_SIZE), normalize=True)
+    sum_Ix_Iy = cv2.boxFilter(Ix_Iy, ddepth=-1, ksize=(WINDOW_SIZE,WINDOW_SIZE), normalize=True)
+    sum_Ix_It = cv2.boxFilter(Ix_It, ddepth=-1, ksize=(WINDOW_SIZE,WINDOW_SIZE), normalize=True)
+    sum_Iy_It = cv2.boxFilter(Iy_It, ddepth=-1, ksize=(WINDOW_SIZE,WINDOW_SIZE), normalize=True)
+
+    # display the five summed images
+    # sum_Ix_Ix_vis = make_displayable_positive(sum_Ix_Ix)
+    # sum_Iy_Iy_vis = make_displayable_positive(sum_Iy_Iy)
+    # sum_Ix_Iy_vis = make_displayable(sum_Ix_Iy)
+    # sum_Ix_It_vis = make_displayable(sum_Ix_It)
+    # sum_Iy_It_vis = make_displayable(sum_Iy_It)
+
+    # combined = np.hstack((sum_Ix_Ix_vis, sum_Iy_Iy_vis, sum_Ix_Iy_vis, sum_Ix_It_vis, sum_Iy_It_vis))
+    # cv2.imshow("sum_Ix_Ix | sum_Iy_Iy | sum_Ix_Iy | sum_Ix_It | sum_Iy_It", combined)
+
+    # compute the determinant image (ad-bc) or (ad-b^2)
+    a = sum_Ix_Ix
+    b = sum_Ix_Iy
+    d = sum_Iy_Iy
+
+    determinant = (a*d) - (b**2)
+
+    numerator_x = (-d*sum_Ix_It + b*sum_Iy_It)
+    numerator_y = (b*sum_Ix_It - a*sum_Iy_It) 
+
+    # The determinant is built from products of products, so its values span an enormous range, 
+    # and a display can't show that range linearly. The square root squeezes the range so 
+    # you can see the structure.
+    # determinant_vis = make_displayable_positive(np.sqrt(np.maximum(determinant, 0)))
+    # cv2.imshow("determinant", determinant_vis)
+
+    # choose a threshold and build the mask
+    # decide what fraction of the image to keep
+    border = BORDER
+    # look at the interior
+    interior = determinant[border:-border, border:-border]
+
+    # get the threshold from a percentile
+    # for datamosh effect, you probably want 30 to 50, since flow in too few places
+    # leaves most of the image unmoving
+    keep_percent = KEEP_PERCENT
+    threshold = np.percentile(interior, 100-keep_percent)
+    # print(threshold)
+
+    # build the mask
+    # this gives a true/false image, True where determinant beats threshold
+    has_texture = determinant > threshold
+
+    # due to np.roll and that the mask looks at the entire picture,
+    # the outer pixels hold wrap-around junk, so we don't trust them/
+    # this is the same issue we handle with interior of determinant
+    has_texture[:border, :] = False # top rows
+    has_texture[-border:, :] = False # bottom rows
+    has_texture[:, :border] = False # left columns
+    has_texture[:, -border:] = False # right columns
+
+    # cv2.imshow("mask", has_texture.astype(np.float32))
+
+    # compute the flow safely
+    # make a denominator - copy the determinant but with every masked-out pixel replaced by 1
+    # np.where(condition, value_if_true, value_if_false)
+    safe_denominator = np.where(has_texture, determinant, 1.0)
+
+    #compute both flows with it
+    flow_x = numerator_x / safe_denominator
+    flow_y = numerator_y / safe_denominator
+
+    safe_flow_x = np.where(has_texture, flow_x, 0.0)
+    safe_flow_y = np.where(has_texture, flow_y, 0.0)
+
+    # print(np.percentile(np.hypot(flow_x, flow_y), 99))
+
+    return (safe_flow_x, safe_flow_y)
 
 # open the default webcam (0)
 vid = cv2.VideoCapture(0)
@@ -83,6 +180,19 @@ with open("shaders/show.frag") as f:
 
 prog = ctx.program(vertex_shader=vertex_source,fragment_shader=frag_source)
 
+# warp program
+with open("shaders/warp.frag") as f:
+    warp_frag_source = f.read()
+
+warp_prog = ctx.program(vertex_shader=vertex_source, fragment_shader=warp_frag_source)
+
+# load warp.frag with exisiting quad.vert, then set constant uniforms once
+warp_prog['buf'].value = 0
+warp_prog['flow'].value = 1
+warp_prog['texel'].value = (1.0 / w, 1.0 / h)
+warp_prog['strength'].value = STRENGTH
+warp_prog['max_drag'].value = MAX_DRAG
+
 # four corners of a full-screen quad: x, y (clip space) and u, v (texture coords)
 # quad is a flat array of 16 numbers: 4 corners, each with 4 values. Positions at ±1 cover the whole window, 
 # and the uv values say which part of the texture each corner shows.
@@ -105,6 +215,36 @@ vbo = ctx.buffer(quad.tobytes())
 vao = ctx.vertex_array(prog, [(vbo, '2f 2f', 'in_pos', 'in_uv')])
 tex = ctx.texture((w,h), 3) # (width, height), 3 channels, 8-bit by default
 tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
+quad_offscreen = np.array([
+    -1.0,  1.0,  0.0, 1.0,
+    -1.0, -1.0,  0.0, 0.0,
+     1.0,  1.0,  1.0, 1.0,
+     1.0, -1.0,  1.0, 0.0,
+], dtype='f4')
+
+vbo = ctx.buffer(quad_offscreen.tobytes())
+
+
+# buffer texture
+# a list of two textures, each w by h with 4 channels (RGBA)
+# one holds the picture from the last frame, and the other is where the frame's warp gets written
+buf_tex = [ctx.texture((w,h), 4) for _ in range(2)]
+# wrap each texture in a framebuffer
+buf_fbo = [ctx.framebuffer(color_attachments=[t]) for t in buf_tex]
+# sets nearest-neighbor sampling, so the buffer stays crisp, like INTER_NEAREST in CPU version
+for t in buf_tex:
+    t.filter = (moderngl.NEAREST, moderngl.NEAREST)
+# an index (0 or 1), that says which of the two currently holds the latest picture
+# flipped inside the loop with read = 1 - read after each warp
+read = 0
+
+# flow texture - two float channels rewritten every frame
+flow_tex = ctx.texture((w,h), 2, dtype='f4')
+flow_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+# each frame:
+flow_tex.write(np.dstack((flow_x, flow_y)).astype('f4').tobytes())
+
 
 while not glfw.window_should_close(window):
     ret, frame = vid.read()
