@@ -4,7 +4,7 @@ import sys
 import moderngl
 import glfw
 
-TARGET_WIDTH = 320
+TARGET_WIDTH = 1020
 WINDOW_SIZE = 5
 BORDER = WINDOW_SIZE // 2 + 2
 KEEP_PERCENT = 30
@@ -200,8 +200,6 @@ quad = np.array([
 
 vbo_show = ctx.buffer(quad.tobytes())
 vao_show = ctx.vertex_array(prog, [(vbo_show, '2f 2f', 'in_pos', 'in_uv')])
-tex = ctx.texture((w,h), 3) # (width, height), 3 channels, 8-bit by default
-tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
 # warp program
 with open("shaders/warp.frag") as f:
@@ -262,6 +260,7 @@ while not glfw.window_should_close(window):
 
     # show the result
     ctx.screen.use()
+    ctx.screen.viewport = (0, 0, fb_w, fb_h)
     buf_tex[read].use(0)
     ctx.clear()
     vao_show.render(moderngl.TRIANGLE_STRIP)
@@ -273,6 +272,9 @@ while not glfw.window_should_close(window):
 
     if glfw.get_key(window, glfw.KEY_Q) == glfw.PRESS:
         break
+
+    if glfw.get_key(window, glfw.KEY_R) == glfw.PRESS:
+        buf_tex[read].write(cv2.cvtColor(small, cv2.COLOR_BGR2RGBA).tobytes())
 
 vid.release()
 glfw.terminate()
