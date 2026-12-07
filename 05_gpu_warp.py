@@ -180,19 +180,6 @@ with open("shaders/show.frag") as f:
 
 prog = ctx.program(vertex_shader=vertex_source,fragment_shader=frag_source)
 
-# warp program
-with open("shaders/warp.frag") as f:
-    warp_frag_source = f.read()
-
-warp_prog = ctx.program(vertex_shader=vertex_source, fragment_shader=warp_frag_source)
-
-# load warp.frag with exisiting quad.vert, then set constant uniforms once
-warp_prog['buf'].value = 0
-warp_prog['flow'].value = 1
-warp_prog['texel'].value = (1.0 / w, 1.0 / h)
-warp_prog['strength'].value = STRENGTH
-warp_prog['max_drag'].value = MAX_DRAG
-
 # four corners of a full-screen quad: x, y (clip space) and u, v (texture coords)
 # quad is a flat array of 16 numbers: 4 corners, each with 4 values. Positions at ±1 cover the whole window, 
 # and the uv values say which part of the texture each corner shows.
@@ -211,10 +198,23 @@ quad = np.array([
      1.0, -1.0,  1.0, 1.0,   # bottom-right
 ], dtype='f4')
 
-vbo = ctx.buffer(quad.tobytes())
-vao = ctx.vertex_array(prog, [(vbo, '2f 2f', 'in_pos', 'in_uv')])
+vbo_show = ctx.buffer(quad.tobytes())
+vao_show = ctx.vertex_array(prog, [(vbo_show, '2f 2f', 'in_pos', 'in_uv')])
 tex = ctx.texture((w,h), 3) # (width, height), 3 channels, 8-bit by default
 tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
+# warp program
+with open("shaders/warp.frag") as f:
+    warp_frag_source = f.read()
+
+warp_prog = ctx.program(vertex_shader=vertex_source, fragment_shader=warp_frag_source)
+
+# load warp.frag with exisiting quad.vert, then set constant uniforms once
+warp_prog['buf'].value = 0
+warp_prog['flow'].value = 1
+warp_prog['texel'].value = (1.0 / w, 1.0 / h)
+warp_prog['strength'].value = STRENGTH
+warp_prog['max_drag'].value = MAX_DRAG
 
 quad_offscreen = np.array([
     -1.0,  1.0,  0.0, 1.0,
@@ -223,8 +223,12 @@ quad_offscreen = np.array([
      1.0, -1.0,  1.0, 0.0,
 ], dtype='f4')
 
-vbo = ctx.buffer(quad_offscreen.tobytes())
+vbo_warp = ctx.buffer(quad_offscreen.tobytes())
+vao_warp = ctx.vertex_array(warp_prog, [(vbo_warp, '2f 2f', 'in_pos', 'in_uv')])
 
+# flow texture: two float channels, rewritten every frame
+flow_tex = ctx.texture((w, h), 2, dtype='f4')
+flow_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
 # buffer texture
 # a list of two textures, each w by h with 4 channels (RGBA)
@@ -238,31 +242,35 @@ for t in buf_tex:
 # an index (0 or 1), that says which of the two currently holds the latest picture
 # flipped inside the loop with read = 1 - read after each warp
 read = 0
-
-# flow texture - two float channels rewritten every frame
-flow_tex = ctx.texture((w,h), 2, dtype='f4')
-flow_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-# each frame:
-flow_tex.write(np.dstack((flow_x, flow_y)).astype('f4').tobytes())
-
+buf_tex[read].write(cv2.cvtColor(mosh_buffer, cv2.COLOR_BGR2RGBA).tobytes())
 
 while not glfw.window_should_close(window):
     ret, frame = vid.read()
     if not ret:
         break
 
-    prev, small = prepare_frame(frame)
-    # OpenCV stores colors as blue, green, red, and OpenGL expects red, green, blue
-    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-    # copies the pixel bytes into the GPU texture, which happens every frame
-    tex.write(rgb.tobytes())
-    
-    # binds the texture to unit 0, which is the unit a sampler2D reads from by default
-    tex.use(0)
+    curr, small = prepare_frame(frame)
+    flow_x, flow_y = compute_flow(prev, curr)
+    flow_tex.write(np.dstack((flow_x, flow_y)).astype('f4').tobytes())
+
+    # warp: read from one buffer, write to the other
+    buf_fbo[1 - read].use()
+    buf_tex[read].use(0)
+    flow_tex.use(1)
+    vao_warp.render(moderngl.TRIANGLE_STRIP)
+    read = 1 - read
+
+    # show the result
+    ctx.screen.use()
+    buf_tex[read].use(0)
     ctx.clear()
-    vao.render(moderngl.TRIANGLE_STRIP)
+    vao_show.render(moderngl.TRIANGLE_STRIP)
+
     glfw.swap_buffers(window)
     glfw.poll_events()
+
+    prev = curr    # last, so the next pass compares against this frame
+
     if glfw.get_key(window, glfw.KEY_Q) == glfw.PRESS:
         break
 

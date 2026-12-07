@@ -2,8 +2,8 @@ import cv2
 import numpy as np
 import sys
 
-TARGET_WIDTH = 320
-WINDOW_SIZE = 5
+TARGET_WIDTH = 920 # 320
+WINDOW_SIZE = 5 # 5
 BORDER = WINDOW_SIZE // 2 + 2
 KEEP_PERCENT = 30
 MAX_SPEED = 3.0  # pixels per frame that count as "full brightness"
