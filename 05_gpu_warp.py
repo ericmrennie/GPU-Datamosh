@@ -13,7 +13,7 @@ STRENGTH = 1.0 # multiplier on the flow - controls how hard each frames motion d
 MAX_DRAG = 4.0
 
 def prepare_frame(frame):
-    frame = cv2.flip(frame, 1) # mirror here, so it can't be forgotten in one place
+    frame = cv2.flip(frame, 1) # mirror here
     # keep the aspect ratio: compute the height from the original shape
     h, w = frame.shape[:2]
     new_h = round(h * TARGET_WIDTH / w)
@@ -198,16 +198,19 @@ quad = np.array([
      1.0, -1.0,  1.0, 1.0,   # bottom-right
 ], dtype='f4')
 
+# vertex buffer object
 vbo_show = ctx.buffer(quad.tobytes())
+# vertex array object
+# 4 values: first 2 are in_pos and second 2 are in_uv
 vao_show = ctx.vertex_array(prog, [(vbo_show, '2f 2f', 'in_pos', 'in_uv')])
 
 # warp program
 with open("shaders/warp.frag") as f:
     warp_frag_source = f.read()
 
+# load warp.frag with exisiting quad.vert, then set constant uniforms once
 warp_prog = ctx.program(vertex_shader=vertex_source, fragment_shader=warp_frag_source)
 
-# load warp.frag with exisiting quad.vert, then set constant uniforms once
 warp_prog['buf'].value = 0
 warp_prog['flow'].value = 1
 warp_prog['texel'].value = (1.0 / w, 1.0 / h)
@@ -249,23 +252,41 @@ while not glfw.window_should_close(window):
 
     curr, small = prepare_frame(frame)
     flow_x, flow_y = compute_flow(prev, curr)
+    # upload the flow - stacks two (h,w) arrays into one (h,w,2) arrays
+    # flow_x becomes channel 0 (red) and flow_y becomes channel 1(green), which is what the shader reads as .xy
+    # tobytes flattens the array into raw bytes, row by row, with each pixel's two floats side by side
+    # flow_tex.write copies those bytes from CPU memory to GPU memory
     flow_tex.write(np.dstack((flow_x, flow_y)).astype('f4').tobytes())
 
     # warp: read from one buffer, write to the other
+    # chooses the render target
     buf_fbo[1 - read].use()
+    # binds the two input textures to texture units 0 and 1
     buf_tex[read].use(0)
     flow_tex.use(1)
+    # the draw call - 4 corners go through vertex shader, then the gpu generates a fragment for every pixel the quad covers
+    # which here is every pixel in the buffer. For each one, warp.frag reads the flow at that position, clamps it, and fetches the old picture 
+    # from one flow-length away
     vao_warp.render(moderngl.TRIANGLE_STRIP)
+    # flips 0 and 1. The buffer you just wrote in is now the one called read, so it holds the latest picture
     read = 1 - read
 
     # show the result
+    # switches the render target back to the window. setting the viewport after switching makes the picture fill the window
     ctx.screen.use()
     ctx.screen.viewport = (0, 0, fb_w, fb_h)
+    # binds the newest picture to unit 0, where show.frag reads its tex uniform
+    # because read was flipped above, this is the buffer that was just written
     buf_tex[read].use(0)
+    # clears whatever framebuffer is currently bound 
     ctx.clear()
+    # the second draw call. It runs show.frag on every window pixel, copying the texture color
+    # it uses vao_show, whose quad has the uv layout that makes the image appear upright on screen
     vao_show.render(moderngl.TRIANGLE_STRIP)
 
+    # the window is double buffered and this call swaps it with the visible one
     glfw.swap_buffers(window)
+    # lets GLFW process keyboard, mouse, and window events
     glfw.poll_events()
 
     prev = curr    # last, so the next pass compares against this frame

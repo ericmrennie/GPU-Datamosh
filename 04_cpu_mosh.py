@@ -7,7 +7,7 @@ WINDOW_SIZE = 5 # 5
 BORDER = WINDOW_SIZE // 2 + 2
 KEEP_PERCENT = 30
 MAX_SPEED = 3.0  # pixels per frame that count as "full brightness"
-STRENGTH = 5.0 # multiplier on the flow - controls how hard each frames motion drags the buffer
+STRENGTH = 1.0 # multiplier on the flow - controls how hard each frames motion drags the buffer
 
 def prepare_frame(frame):
     frame = cv2.flip(frame, 1) # mirror here, so it can't be forgotten in one place
@@ -87,7 +87,7 @@ def compute_flow(prev, curr):
     # leaves most of the image unmoving
     keep_percent = KEEP_PERCENT
     threshold = np.percentile(interior, 100-keep_percent)
-    # print(threshold)
+    print('threshold: ', threshold)
 
     # build the mask
     # this gives a true/false image, True where determinant beats threshold
