@@ -28,7 +28,7 @@ void main() {
             // each is a central difference (half of the right neighbor minus the left), and it's 
             // computed at every tap of the window instead of once for the whole image
             float Ix = 0.5 * (gray(curr_tex, p + vec2(texel.x, 0.0)) - gray(curr_tex, p - vec2(texel.x, 0.0)));
-            float Iy = 0.5 * (gray(curr_tex, p + vec2(texel.y, 0.0)) - gray(curr_tex, p - vec2(texel.y, 0.0)));
+            float Iy = 0.5 * (gray(curr_tex, p + vec2(0.0, texel.y)) - gray(curr_tex, p - vec2(0.0, texel.y)));
             // same as curr - prev
             float It = gray(curr_tex, p) - gray(prev_tex, p);
 

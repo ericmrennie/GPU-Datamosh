@@ -9,7 +9,7 @@ WINDOW_SIZE = 5
 BORDER = WINDOW_SIZE // 2 + 2
 STRENGTH = 1.0 # multiplier on the flow - controls how hard each frames motion drags the buffer
 MAX_DRAG = 4.0
-DET_THRESHOLD = 2e-11
+DET_THRESHOLD = 2e-11 # decides which pixels are allowed to move the buffer (is there enough texture to track?)
 
 def prepare_frame(frame):
     frame = cv2.flip(frame, 1) # mirror here
